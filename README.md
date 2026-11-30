@@ -6,11 +6,11 @@
 
 ## MVP / PoC
 
-- [ ] WebAudio-Scheduler mit Lookahead, 90–120 BPM
-- [ ] Noten fallen auf 4 Spuren
-- [ ] Zeitfenster ±80 ms: Perfect, Good, Miss
-- [ ] Latenz-Kalibrierung vor dem Start
-- [ ] Generierter 60-s-Song
+- [x] WebAudio-Scheduler mit Lookahead, 90–120 BPM
+- [x] Noten fallen auf 4 Spuren
+- [x] Zeitfenster ±80 ms: Perfect, Good, Miss
+- [x] Latenz-Kalibrierung vor dem Start
+- [x] Generierter 60-s-Song
 
 **Fertig, wenn** Das Timing fühlt sich nach der Kalibrierung am Handy fair an.
 
@@ -35,8 +35,8 @@ Den Inhalt von [`PROMPT.md`](PROMPT.md) in Claude, ChatGPT oder ein anderes Mode
 
 ## Log
 
-- Modell(e):
-- Aktive Prompting-Zeit:
-- Von Hand korrigiert:
-- Bester Prompt:
+- Modell(e): Vibe Code (mistral-large-4-0), umgesetzt auf Basis von PROMPT.md
+- Aktive Prompting-Zeit: 1 Session
+- Von Hand korrigiert: nein
+- Bester Prompt: PROMPT.md unverändert
 - Link: https://24times26.github.io/20-rhythm-tap/

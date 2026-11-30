@@ -1,24 +1,257 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de-CH">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rhythm Tap · Tür 20</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Rhythm Tap · Tür 20 · 24times26</title>
 <style>
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f172a; color: #e2e8f0;
-         font-family: system-ui, -apple-system, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
-  .logo { font-size: 72px; }
-  h1 { margin: 8px 0; }
-  p { max-width: 32rem; line-height: 1.5; color: #94a3b8; }
-  a { color: #fbbf24; }
+  :root { --bg:#0f172a; --fg:#e2e8f0; --acc:#fbbf24; --mut:#94a3b8; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--fg);
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif; touch-action:none; }
+  #app { position:fixed; inset:0; display:flex; flex-direction:column; }
+  #top { display:flex; justify-content:space-between; align-items:center; padding:10px 14px; gap:8px; z-index:5; }
+  .pill { background:rgba(148,163,184,.15); border:1px solid rgba(148,163,184,.35); border-radius:999px; padding:7px 13px; font-size:15px; font-weight:800; }
+  select { font:inherit; font-size:15px; font-weight:700; padding:7px 10px; border-radius:10px; border:1px solid rgba(148,163,184,.4); background:#1e293b; color:var(--fg); }
+  #field { flex:1; position:relative; overflow:hidden; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #lanes { position:absolute; left:0; right:0; bottom:0; height:96px; display:grid; grid-template-columns:repeat(4,1fr); gap:6px; padding:8px; z-index:4; }
+  .lane { border-radius:14px; background:rgba(148,163,184,.12); border:2px solid rgba(148,163,184,.3); display:flex; align-items:center; justify-content:center; font-size:26px; font-weight:900; color:rgba(226,232,240,.5); }
+  .lane.hit { background:rgba(251,191,36,.45); border-color:var(--acc); color:#1f2937; }
+  #overlay { position:absolute; inset:0; z-index:10; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; background:rgba(15,23,42,.94); padding:24px; text-align:center; }
+  #overlay.hidden { display:none; }
+  #overlay .logo { font-size:64px; }
+  #overlay h1 { margin:0; font-size:26px; }
+  #overlay p { margin:0; color:var(--mut); max-width:34rem; line-height:1.55; }
+  #overlay .score { font-size:38px; font-weight:900; color:var(--acc); }
+  button { font:inherit; font-weight:800; border:0; border-radius:16px; padding:15px 26px; font-size:18px; background:var(--acc); color:#1f2937; cursor:pointer; }
+  button:active { transform:scale(.97); }
+  #calibBtn { width:min(80vw,340px); height:110px; font-size:24px; }
 </style>
 </head>
 <body>
-<main>
-  <div class="logo">🥁</div>
-  <h1>Rhythm Tap</h1>
-  <p>Tippe im Takt eines generierten Beats.</p>
-  <p>Tür 20 öffnet am 20. Dezember. · <a href="https://github.com/24times26/mng-overview">24times26</a></p>
-</main>
+<div id="app">
+  <div id="top">
+    <span class="pill" id="score">0</span>
+    <select id="bpm"><option value="90">90 BPM</option><option value="100" selected>100 BPM</option><option value="110">110 BPM</option><option value="120">120 BPM</option></select>
+    <span class="pill" id="combo">Combo ×0</span>
+  </div>
+  <div id="field"><canvas id="cv"></canvas>
+    <div id="lanes">
+      <div class="lane" data-l="0">1</div><div class="lane" data-l="1">2</div><div class="lane" data-l="2">3</div><div class="lane" data-l="3">4</div>
+    </div>
+  </div>
+  <div id="overlay">
+    <div class="logo">🥁</div>
+    <h1 id="ovTitle">Rhythm Tap</h1>
+    <p id="ovText">Tippe im Takt des generierten Beats auf die 4 Spuren. Erst kurze Latenz-Kalibrierung, dann 60 Sekunden Song.</p>
+    <div class="score" id="ovScore"></div>
+    <button id="mainBtn">Kalibrieren & starten</button>
+  </div>
+</div>
+<script>
+(() => {
+  const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+  const field = document.getElementById('field');
+  const overlay = document.getElementById('overlay'), ovTitle = document.getElementById('ovTitle'), ovText = document.getElementById('ovText'), ovScore = document.getElementById('ovScore'), mainBtn = document.getElementById('mainBtn');
+  const scoreEl = document.getElementById('score'), comboEl = document.getElementById('combo'), bpmSel = document.getElementById('bpm');
+  const laneEls = [...document.querySelectorAll('.lane')];
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = field.clientWidth; H = field.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  let ac = null;
+  function audio() { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); return ac; }
+
+  function kick(t) {
+    const a = audio(), o = a.createOscillator(), g = a.createGain();
+    o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.12);
+    g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.3);
+  }
+  function snare(t) {
+    const a = audio(), len = a.sampleRate * 0.15, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const s = a.createBufferSource(); s.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1800;
+    const g = a.createGain(); g.gain.value = 0.35;
+    s.connect(f).connect(g).connect(a.destination); s.start(t);
+    const o = a.createOscillator(); o.frequency.value = 190;
+    const og = a.createGain(); og.gain.setValueAtTime(0.25, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(og).connect(a.destination); o.start(t); o.stop(t + 0.15);
+  }
+  function hat(t) {
+    const a = audio(), len = a.sampleRate * 0.04, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const s = a.createBufferSource(); s.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 7000;
+    const g = a.createGain(); g.gain.value = 0.15;
+    s.connect(f).connect(g).connect(a.destination); s.start(t);
+  }
+  function blip(t, f) {
+    const a = audio(), o = a.createOscillator(), g = a.createGain();
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.2);
+  }
+
+  // Song generieren (fixer Seed → gleicher Song pro BPM)
+  function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function makeSong(bpm) {
+    const step = 60 / bpm / 4, dur = 60;
+    const notes = [], events = [];
+    const rng = mulberry32(2026);
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0];
+    const steps = Math.floor(dur / step);
+    for (let s = 0; s < steps; s++) {
+      const t = s * step;
+      if (s % 4 === 0) events.push({ t, fn: kick });
+      if (s % 8 === 4) events.push({ t, fn: snare });
+      if (s % 2 === 0) events.push({ t, fn: hat });
+      if (rng() < 0.32) notes.push({ t, lane: Math.floor(rng() * 4), f: scale[Math.floor(rng() * scale.length)], hit: null });
+    }
+    return { notes: notes.sort((a, b) => a.t - b.t), events: events.sort((a, b) => a.t - b.t), step };
+  }
+
+  let state = 'idle'; // idle | calib | play | done
+  let latency = 0, calibClicks = [], calibTaps = [], calibIdx = 0;
+  let song = null, startAt = 0, schedTimer = 0, schedIdx = 0, raf = 0;
+  let score = 0, combo = 0, maxCombo = 0, perfect = 0, good = 0, miss = 0;
+  const APPROACH = 1.6; // s Vorlauf
+
+  function hitY() { return H - 110; }
+  function laneW() { return W / 4; }
+
+  function calib() {
+    state = 'calib'; calibClicks = []; calibTaps = []; calibIdx = 0;
+    ovTitle.textContent = 'Latenz-Kalibrierung';
+    ovText.textContent = 'Tippe genau im Moment des Klicks (4×). Danach startet der Song.';
+    mainBtn.textContent = 'Tippen!';
+    overlay.classList.remove('hidden');
+    const next = () => {
+      if (state !== 'calib' || calibIdx >= 4) return;
+      const a = audio();
+      blip(a.currentTime + 0.05, 880);
+      calibClicks.push(a.currentTime + 0.05);
+      calibIdx++;
+      if (calibIdx < 4) setTimeout(next, 700);
+      else setTimeout(finishCalib, 700);
+    };
+    setTimeout(next, 500);
+  }
+  mainBtn.addEventListener('click', () => {
+    if (state === 'idle' || state === 'done') { audio(); calib(); }
+    else if (state === 'calib') {
+      calibTaps.push(audio().currentTime);
+      mainBtn.textContent = '…';
+      setTimeout(() => { if (state === 'calib') mainBtn.textContent = 'Tippen!'; }, 150);
+    }
+  });
+  function finishCalib() {
+    if (calibTaps.length) {
+      let sum = 0;
+      for (let i = 0; i < Math.min(calibTaps.length, calibClicks.length); i++) sum += calibTaps[i] - calibClicks[i];
+      latency = Math.max(-0.1, Math.min(0.25, sum / calibTaps.length));
+    }
+    startPlay();
+  }
+
+  function startPlay() {
+    const bpm = +bpmSel.value;
+    song = makeSong(bpm);
+    score = 0; combo = 0; maxCombo = 0; perfect = 0; good = 0; miss = 0;
+    scoreEl.textContent = '0'; comboEl.textContent = 'Combo ×0';
+    overlay.classList.add('hidden');
+    state = 'play';
+    const a = audio();
+    startAt = a.currentTime + 0.8;
+    schedIdx = 0;
+    schedTimer = setInterval(schedule, 25);
+    cancelAnimationFrame(raf); raf = requestAnimationFrame(draw);
+    const endT = startAt + 60 + 1.5;
+    setTimeout(() => { if (state === 'play') endGame(); }, (endT - a.currentTime) * 1000);
+  }
+  function schedule() {
+    const a = audio();
+    const ahead = a.currentTime + 0.15;
+    while (schedIdx < song.events.length && song.events[schedIdx].t + startAt < ahead) {
+      song.events[schedIdx].fn(song.events[schedIdx].t + startAt);
+      schedIdx++;
+    }
+    // Melodie-Noten als Audio
+    for (const n of song.notes) {
+      if (!n.scheduled && n.t + startAt < ahead) { n.scheduled = true; blip(n.t + startAt, n.f); }
+    }
+  }
+
+  function draw() {
+    if (state !== 'play') return;
+    const a = audio(), now = a.currentTime - startAt;
+    ctx.clearRect(0, 0, W, H);
+    // Spuren
+    for (let l = 0; l < 4; l++) {
+      ctx.fillStyle = l % 2 ? 'rgba(148,163,184,.05)' : 'rgba(148,163,184,.1)';
+      ctx.fillRect(l * laneW(), 0, laneW(), hitY());
+    }
+    // Hit-Linie
+    ctx.strokeStyle = 'rgba(251,191,36,.8)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, hitY()); ctx.lineTo(W, hitY()); ctx.stroke();
+    // Noten
+    const px = (hitY() - 40) / APPROACH;
+    for (const n of song.notes) {
+      if (n.hit === 'miss' && now > n.t + 0.2) continue;
+      const y = hitY() - (n.t - now) * px;
+      if (y < -30 || y > H + 30) continue;
+      if (!n.hit && now > n.t + 0.08) { n.hit = 'miss'; miss++; combo = 0; comboEl.textContent = 'Combo ×0'; }
+      ctx.fillStyle = n.hit === 'perfect' ? '#4ade80' : n.hit === 'good' ? '#fbbf24' : n.hit === 'miss' ? 'rgba(248,113,113,.4)' : '#38bdf8';
+      ctx.beginPath(); ctx.arc(laneW() * n.lane + laneW() / 2, y, 16, 0, 6.29); ctx.fill();
+    }
+    raf = requestAnimationFrame(draw);
+  }
+
+  function tapLane(l) {
+    if (state !== 'play') return;
+    const a = audio();
+    const t = a.currentTime - startAt - latency;
+    let best = null, bestD = 1e9;
+    for (const n of song.notes) {
+      if (n.lane !== l || n.hit) continue;
+      const d = Math.abs(n.t - t);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    laneEls[l].classList.add('hit'); setTimeout(() => laneEls[l].classList.remove('hit'), 120);
+    if (best && bestD <= 0.08) {
+      best.hit = bestD <= 0.045 ? 'perfect' : 'good';
+      if (best.hit === 'perfect') { perfect++; score += 300; } else { good++; score += 100; }
+      combo++; maxCombo = Math.max(maxCombo, combo);
+      scoreEl.textContent = String(score);
+      comboEl.textContent = 'Combo ×' + combo;
+    }
+  }
+  laneEls.forEach(el => {
+    el.addEventListener('pointerdown', e => { e.preventDefault(); tapLane(+el.dataset.l); });
+  });
+  field.addEventListener('pointerdown', e => {
+    if (state !== 'play') return;
+    const r = field.getBoundingClientRect();
+    if (e.clientY - r.top > hitY() - 20) tapLane(Math.min(3, Math.floor((e.clientX - r.left) / laneW())));
+  });
+
+  function endGame() {
+    state = 'done';
+    clearInterval(schedTimer); cancelAnimationFrame(raf);
+    overlay.classList.remove('hidden');
+    ovTitle.textContent = 'Fertig! 🎵';
+    ovText.innerHTML = 'Perfect: <b>' + perfect + '</b> · Good: <b>' + good + '</b> · Miss: <b>' + miss + '</b><br>Max-Combo ×' + maxCombo + ' · Latenz-Korrektur: ' + Math.round(latency * 1000) + ' ms';
+    ovScore.textContent = score + ' Punkte';
+    mainBtn.textContent = 'Nochmal spielen';
+  }
+})();
+</script>
 </body>
 </html>
