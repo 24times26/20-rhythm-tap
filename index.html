@@ -2,7 +2,7 @@
 <html lang="de-CH">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Rhythm Tap · Tür 20 · 24times26</title>
 <style>
   :root { --bg:#0f172a; --fg:#e2e8f0; --acc:#fbbf24; --mut:#94a3b8; }
@@ -28,17 +28,39 @@
   button:active { transform:scale(.97); }
   #calibBtn { width:min(80vw,340px); height:110px; font-size:24px; }
 </style>
+<style>
+:root { --bg:#151427; --fg:#fff8f0; --acc:#ffc480; --mut:#ddd3e6; }
+body { touch-action:auto; }
+#app { inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#overlay { background:#151427f7; overflow:auto; justify-content:safe center; }
+#overlay h1 { font-size:clamp(2rem,7vw,3.5rem); }
+#overlay .logo { font-size:clamp(2rem,9vh,4rem); }
+#tempo[hidden] { display:none; }
+#tempo select { min-height:44px; font-size:1rem; }
+#field { touch-action:none; }
+#top { font-variant-numeric:tabular-nums; }
+#lanes { height:clamp(55px,16dvh,100px); }
+.lane { color:#fff9f1; padding:5px; font-size:1.25rem; position:relative; }
+.lane.hit { color:#1c1825; background:#ffc480; }
+.lane.hit::after { content:attr(data-feedback); position:absolute; bottom:100%; padding:3px; background:#151427; color:#fff; border-radius:5px; font-size:.68rem; text-align:center; }
+#feedback:empty,#ovScore:empty { display:none; }
+</style>
+<style>
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+button:where(:not([disabled])) { min-height: 44px; min-width: 44px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+</style>
 </head>
 <body>
 <div id="app">
   <div id="top">
-    <span class="pill" id="score">0</span>
-    <select id="bpm"><option value="90">90 BPM</option><option value="100" selected>100 BPM</option><option value="110">110 BPM</option><option value="120">120 BPM</option></select>
-    <span class="pill" id="combo">Combo ×0</span>
+    <span class="pill" id="score">0 Punkte</span>
+
+    <span class="pill" id="combo">Serie ×0</span>
   </div>
   <div id="field"><canvas id="cv"></canvas>
     <div id="lanes">
-      <div class="lane" data-l="0">1</div><div class="lane" data-l="1">2</div><div class="lane" data-l="2">3</div><div class="lane" data-l="3">4</div>
+      <button class="lane" data-l="0" aria-label="Spur 1">1</button><button class="lane" data-l="1" aria-label="Spur 2">2</button><button class="lane" data-l="2" aria-label="Spur 3">3</button><button class="lane" data-l="3" aria-label="Spur 4">4</button>
     </div>
   </div>
   <div id="overlay">
@@ -46,6 +68,8 @@
     <h1 id="ovTitle">Rhythm Tap</h1>
     <p id="ovText">Tippe im Takt des generierten Beats auf die 4 Spuren. Erst kurze Latenz-Kalibrierung, dann 60 Sekunden Song.</p>
     <div class="score" id="ovScore"></div>
+    <label id="tempo">Tempo <select id="bpm"><option value="90">90 BPM</option><option value="100" selected>100 BPM</option><option value="110">110 BPM</option><option value="120">120 BPM</option></select></label>
+    <p id="feedback" role="status"></p>
     <button id="mainBtn">Kalibrieren & starten</button>
   </div>
 </div>
@@ -65,39 +89,54 @@
   }
   window.addEventListener('resize', resize); resize();
 
-  let ac = null;
-  function audio() { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); return ac; }
+  let ac = null, master = null;
+  async function unlockAudio() {
+    if (!ac) {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      ac.addEventListener('statechange', () => {
+        if (ac.state !== 'running' && (state === 'play' || state === 'calib')) interrupt();
+      });
+    }
+    if (ac.state !== 'running') await ac.resume();
+    if (ac.state !== 'running') throw new Error('Audio unavailable');
+  }
+  function newAudioSession() {
+    master?.disconnect();
+    master = ac.createGain();
+    master.gain.value = .65;
+    master.connect(ac.destination);
+  }
 
   function kick(t) {
-    const a = audio(), o = a.createOscillator(), g = a.createGain();
+    const a = ac, o = a.createOscillator(), g = a.createGain();
     o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.12);
     g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
-    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.3);
+    o.connect(g).connect(master); o.start(t); o.stop(t + 0.3);
   }
   function snare(t) {
-    const a = audio(), len = a.sampleRate * 0.15, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
+    const a = ac, len = a.sampleRate * 0.15, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
     for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
     const s = a.createBufferSource(); s.buffer = buf;
     const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1800;
     const g = a.createGain(); g.gain.value = 0.35;
-    s.connect(f).connect(g).connect(a.destination); s.start(t);
+    s.connect(f).connect(g).connect(master); s.start(t);
     const o = a.createOscillator(); o.frequency.value = 190;
     const og = a.createGain(); og.gain.setValueAtTime(0.25, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-    o.connect(og).connect(a.destination); o.start(t); o.stop(t + 0.15);
+    o.connect(og).connect(master); o.start(t); o.stop(t + 0.15);
   }
   function hat(t) {
-    const a = audio(), len = a.sampleRate * 0.04, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
+    const a = ac, len = a.sampleRate * 0.04, buf = a.createBuffer(1, len, a.sampleRate), ch = buf.getChannelData(0);
     for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
     const s = a.createBufferSource(); s.buffer = buf;
     const f = a.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 7000;
     const g = a.createGain(); g.gain.value = 0.15;
-    s.connect(f).connect(g).connect(a.destination); s.start(t);
+    s.connect(f).connect(g).connect(master); s.start(t);
   }
   function blip(t, f) {
-    const a = audio(), o = a.createOscillator(), g = a.createGain();
+    const a = ac, o = a.createOscillator(), g = a.createGain();
     o.type = 'triangle'; o.frequency.value = f;
     g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.2);
+    o.connect(g).connect(master); o.start(t); o.stop(t + 0.2);
   }
 
   // Song generieren (fixer Seed → gleicher Song pro BPM)
@@ -119,45 +158,57 @@
   }
 
   let state = 'idle'; // idle | calib | play | done
-  let latency = 0, calibClicks = [], calibTaps = [], calibIdx = 0;
+  let latency = 0, calibClicks = [], calibTaps = new Map(), calibTimer = 0;
   let song = null, startAt = 0, schedTimer = 0, schedIdx = 0, raf = 0;
   let score = 0, combo = 0, maxCombo = 0, perfect = 0, good = 0, miss = 0;
+  const feedback = document.getElementById('feedback'), tempo = document.getElementById('tempo');
   const APPROACH = 1.6; // s Vorlauf
 
-  function hitY() { return H - 110; }
+  function hitY() { return Math.max(28, H - document.getElementById('lanes').offsetHeight - 10); }
   function laneW() { return W / 4; }
 
   function calib() {
-    state = 'calib'; calibClicks = []; calibTaps = []; calibIdx = 0;
+    state = 'calib'; latency = 0; calibTaps = new Map();
+    newAudioSession();
     ovTitle.textContent = 'Latenz-Kalibrierung';
-    ovText.textContent = 'Tippe genau im Moment des Klicks (4×). Danach startet der Song.';
-    mainBtn.textContent = 'Tippen!';
-    overlay.classList.remove('hidden');
-    const next = () => {
-      if (state !== 'calib' || calibIdx >= 4) return;
-      const a = audio();
-      blip(a.currentTime + 0.05, 880);
-      calibClicks.push(a.currentTime + 0.05);
-      calibIdx++;
-      if (calibIdx < 4) setTimeout(next, 700);
-      else setTimeout(finishCalib, 700);
-    };
-    setTimeout(next, 500);
+    ovText.textContent = 'Tippe bei jedem der vier Klicks. Der Song startet danach.';
+    mainBtn.textContent = 'Im Takt tippen';
+    tempo.hidden = true;
+    calibClicks = Array.from({ length:4 }, (_, index) => ac.currentTime + .65 + index * .65);
+    calibClicks.forEach(time => blip(time, 880));
+    calibTimer = setTimeout(finishCalib, 3200);
   }
-  mainBtn.addEventListener('click', () => {
-    if (state === 'idle' || state === 'done') { audio(); calib(); }
-    else if (state === 'calib') {
-      calibTaps.push(audio().currentTime);
-      mainBtn.textContent = '…';
-      setTimeout(() => { if (state === 'calib') mainBtn.textContent = 'Tippen!'; }, 150);
-    }
+  function calibrationTap() {
+    if (state !== 'calib') return;
+    const now = ac.currentTime;
+    const index = calibClicks.findIndex(time => now - time >= -.23 && now - time <= .30);
+    if (index < 0 || calibTaps.has(index)) return;
+    calibTaps.set(index, now - calibClicks[index]);
+    feedback.textContent = calibTaps.size + ' von 4 Taps erkannt';
+  }
+  mainBtn.addEventListener('pointerdown', calibrationTap);
+  mainBtn.addEventListener('click', async event => {
+    if (state === 'calib') { if (!event.detail) calibrationTap(); return; }
+    if (state !== 'idle' && state !== 'done') return;
+    mainBtn.disabled = true;
+    feedback.textContent = '';
+    try { await unlockAudio(); if (!document.hidden) calib(); }
+    catch { feedback.textContent = 'Ton konnte nicht gestartet werden. Prüfe die Browsereinstellungen und versuche es erneut.'; }
+    finally { mainBtn.disabled = false; }
   });
   function finishCalib() {
-    if (calibTaps.length) {
-      let sum = 0;
-      for (let i = 0; i < Math.min(calibTaps.length, calibClicks.length); i++) sum += calibTaps[i] - calibClicks[i];
-      latency = Math.max(-0.1, Math.min(0.25, sum / calibTaps.length));
+    if (state !== 'calib') return;
+    const samples = [...calibTaps.values()].sort((a,b) => a - b);
+    if (samples.length < 2) {
+      state = 'idle';
+      feedback.textContent = 'Zu wenige Taps erkannt. Tippe beim nächsten Versuch bei jedem Klick.';
+      mainBtn.textContent = 'Erneut kalibrieren';
+      tempo.hidden = false;
+      return;
     }
+    const mid = Math.floor(samples.length / 2);
+    const median = samples.length % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
+    latency = Math.max(-.1, Math.min(.25, median));
     startPlay();
   }
 
@@ -165,19 +216,19 @@
     const bpm = +bpmSel.value;
     song = makeSong(bpm);
     score = 0; combo = 0; maxCombo = 0; perfect = 0; good = 0; miss = 0;
-    scoreEl.textContent = '0'; comboEl.textContent = 'Combo ×0';
+    scoreEl.textContent = '0 Punkte'; comboEl.textContent = 'Serie ×0';
     overlay.classList.add('hidden');
     state = 'play';
-    const a = audio();
-    startAt = a.currentTime + 0.8;
+    const a = ac;
+    newAudioSession();
+    startAt = a.currentTime + APPROACH;
     schedIdx = 0;
     schedTimer = setInterval(schedule, 25);
     cancelAnimationFrame(raf); raf = requestAnimationFrame(draw);
-    const endT = startAt + 60 + 1.5;
-    setTimeout(() => { if (state === 'play') endGame(); }, (endT - a.currentTime) * 1000);
+
   }
   function schedule() {
-    const a = audio();
+    const a = ac;
     const ahead = a.currentTime + 0.15;
     while (schedIdx < song.events.length && song.events[schedIdx].t + startAt < ahead) {
       song.events[schedIdx].fn(song.events[schedIdx].t + startAt);
@@ -191,7 +242,8 @@
 
   function draw() {
     if (state !== 'play') return;
-    const a = audio(), now = a.currentTime - startAt;
+    const now = ac.currentTime - startAt - latency;
+    if (now >= 60.1) { endGame(); return; }
     ctx.clearRect(0, 0, W, H);
     // Spuren
     for (let l = 0; l < 4; l++) {
@@ -202,12 +254,16 @@
     ctx.strokeStyle = 'rgba(251,191,36,.8)'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(0, hitY()); ctx.lineTo(W, hitY()); ctx.stroke();
     // Noten
-    const px = (hitY() - 40) / APPROACH;
+    const px = Math.max(1, (hitY() - 12) / APPROACH);
     for (const n of song.notes) {
-      if (n.hit === 'miss' && now > n.t + 0.2) continue;
+      if (!n.hit && now > n.t + .08) {
+        n.hit = 'miss'; miss++; combo = 0; comboEl.textContent = 'Serie ×0';
+        laneFlash(n.lane, 'Verpasst');
+      }
+      if (now > n.t + .22) continue;
+      if (n.t > now + APPROACH + .1) break;
       const y = hitY() - (n.t - now) * px;
       if (y < -30 || y > H + 30) continue;
-      if (!n.hit && now > n.t + 0.08) { n.hit = 'miss'; miss++; combo = 0; comboEl.textContent = 'Combo ×0'; }
       ctx.fillStyle = n.hit === 'perfect' ? '#4ade80' : n.hit === 'good' ? '#fbbf24' : n.hit === 'miss' ? 'rgba(248,113,113,.4)' : '#38bdf8';
       ctx.beginPath(); ctx.arc(laneW() * n.lane + laneW() / 2, y, 16, 0, 6.29); ctx.fill();
     }
@@ -216,7 +272,7 @@
 
   function tapLane(l) {
     if (state !== 'play') return;
-    const a = audio();
+    const a = ac;
     const t = a.currentTime - startAt - latency;
     let best = null, bestD = 1e9;
     for (const n of song.notes) {
@@ -224,30 +280,58 @@
       const d = Math.abs(n.t - t);
       if (d < bestD) { bestD = d; best = n; }
     }
-    laneEls[l].classList.add('hit'); setTimeout(() => laneEls[l].classList.remove('hit'), 120);
+    laneFlash(l, best && bestD <= .08 ? (bestD <= .045 ? 'Perfekt' : 'Gut') : 'Zu früh / spät');
     if (best && bestD <= 0.08) {
       best.hit = bestD <= 0.045 ? 'perfect' : 'good';
       if (best.hit === 'perfect') { perfect++; score += 300; } else { good++; score += 100; }
       combo++; maxCombo = Math.max(maxCombo, combo);
-      scoreEl.textContent = String(score);
-      comboEl.textContent = 'Combo ×' + combo;
+      scoreEl.textContent = score + ' Punkte';
+      comboEl.textContent = 'Serie ×' + combo;
     }
   }
+  const flashes = [];
+  function laneFlash(lane, text) {
+    const button = laneEls[lane];
+    clearTimeout(flashes[lane]);
+    button.classList.add('hit');
+    button.dataset.feedback = text;
+    flashes[lane] = setTimeout(() => { button.classList.remove('hit'); delete button.dataset.feedback; }, 170);
+  }
   laneEls.forEach(el => {
-    el.addEventListener('pointerdown', e => { e.preventDefault(); tapLane(+el.dataset.l); });
+    el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); tapLane(+el.dataset.l); });
+    el.addEventListener('click', e => { if (!e.detail) tapLane(+el.dataset.l); });
   });
   field.addEventListener('pointerdown', e => {
-    if (state !== 'play') return;
     const r = field.getBoundingClientRect();
-    if (e.clientY - r.top > hitY() - 20) tapLane(Math.min(3, Math.floor((e.clientX - r.left) / laneW())));
+    if (e.clientY - r.top >= hitY() - 20) tapLane(Math.min(3, Math.floor((e.clientX - r.left) / laneW())));
   });
-
+  document.addEventListener('keydown', e => {
+    if (!e.repeat && /^[1-4]$/.test(e.key)) tapLane(Number(e.key) - 1);
+  });
+  function cleanUp() {
+    clearTimeout(calibTimer); clearInterval(schedTimer); cancelAnimationFrame(raf);
+    master?.disconnect(); master = null;
+    overlay.classList.remove('hidden');
+    tempo.hidden = false;
+  }
+  function interrupt() {
+    if (state !== 'play' && state !== 'calib') return;
+    state = 'idle';
+    cleanUp();
+    ovTitle.textContent = 'Runde unterbrochen';
+    ovText.textContent = 'Kalibriere erneut, um den Song zu starten.';
+    ovScore.textContent = '';
+    feedback.textContent = '';
+    mainBtn.textContent = 'Erneut kalibrieren';
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) interrupt(); });
   function endGame() {
     state = 'done';
-    clearInterval(schedTimer); cancelAnimationFrame(raf);
-    overlay.classList.remove('hidden');
+    cleanUp();
+    miss = song.notes.filter(note => !note.hit || note.hit === 'miss').length;
+    feedback.textContent = '';
     ovTitle.textContent = 'Fertig! 🎵';
-    ovText.innerHTML = 'Perfect: <b>' + perfect + '</b> · Good: <b>' + good + '</b> · Miss: <b>' + miss + '</b><br>Max-Combo ×' + maxCombo + ' · Latenz-Korrektur: ' + Math.round(latency * 1000) + ' ms';
+    ovText.innerHTML = 'Perfekt: <b>' + perfect + '</b> · Gut: <b>' + good + '</b> · Verpasst: <b>' + miss + '</b><br>Längste Serie ×' + maxCombo + ' · Latenz-Korrektur: ' + Math.round(latency * 1000) + ' ms';
     ovScore.textContent = score + ' Punkte';
     mainBtn.textContent = 'Nochmal spielen';
   }
